@@ -573,5 +573,106 @@ Override the available width to WIDTH."
         (should-not (string-suffix-p "\n" before)))
       (org-table-wrap-mode -1))))
 
+;;;; Repeated processing must not toggle wrapped tables
+
+(ert-deftest org-table-wrap-test-reprocessing-keeps-table-wrapped ()
+  "A wrapped table remains detectable and wrapped on repeated passes."
+  (org-table-wrap-test-with-width 40
+      "Before\n| A long column header with many words that require wrapping | Another long column header that needs wrapping |\n|---+---|\n| content | more content |\nAfter\n"
+    (org-table-wrap-mode 1)
+    (unwind-protect
+        (dotimes (_ 4)
+          (should (= (length (org-table-wrap--find-tables)) 1))
+          (org-table-wrap--process-buffer)
+          (should (= (length org-table-wrap--overlays) 1)))
+      (org-table-wrap-mode -1))))
+
+(ert-deftest org-table-wrap-test-reapplying-same-display-reuses-overlay ()
+  "An unchanged rendering does not replace a live overlay."
+  (org-table-wrap-test-with-width 40
+      "| A long column header with many words that require wrapping | Another long column header that needs wrapping |\n"
+    (org-table-wrap--apply-overlay (point-min) (point-max) "wrapped table")
+    (unwind-protect
+        (let ((overlay (nth 2 (car org-table-wrap--overlays))))
+          (org-table-wrap--apply-overlay (point-min) (point-max)
+                                        (copy-sequence "wrapped table"))
+          (should (eq overlay (nth 2 (car org-table-wrap--overlays))))
+          (should (overlay-buffer overlay)))
+      (org-table-wrap--remove-overlays))))
+
+(ert-deftest org-table-wrap-test-width-ignores-wrapping-overlay ()
+  "Interactive source width must not depend on the wrapped rendering."
+  (save-window-excursion
+    (org-table-wrap-test-with-width 40
+        "Before\n| A long column header with many words that require wrapping | Another long column header that needs wrapping |\n|---+---|\n| content | more content |\nAfter\n"
+      (set-window-buffer (selected-window) (current-buffer))
+      (let* ((noninteractive nil)
+             (bounds (car (org-table-wrap--find-tables)))
+             (beg (car bounds))
+             (end (cadr bounds))
+             (width-before (org-table-wrap--table-width beg end)))
+        (should (> width-before 40))
+        (org-table-wrap--apply-overlay beg end "short wrapped view")
+        (unwind-protect
+            (should (= width-before (org-table-wrap--table-width beg end)))
+          (org-table-wrap--remove-overlays))))))
+
+(ert-deftest org-table-wrap-test-reprocessing-preserves-org-folding ()
+  "Ignoring wrapping overlays must not expose a folded Org subtree."
+  (org-table-wrap-test-with-width 40
+      "* Visible\n| A long column header with many words that require wrapping | Another long column header that needs wrapping |\n* Folded\n| A long column header with many words that require wrapping | Another long column header that needs wrapping |\n"
+    (search-forward "* Folded")
+    (beginning-of-line)
+    (org-fold-hide-subtree)
+    (goto-char (point-min))
+    (org-table-wrap-mode 1)
+    (unwind-protect
+        (dotimes (_ 3)
+          (should (= (length (org-table-wrap--find-tables)) 1))
+          (org-table-wrap--process-buffer)
+          (should (= (length org-table-wrap--overlays) 1))
+          (save-excursion
+            (goto-char (point-min))
+            (search-forward "* Folded")
+            (forward-line 1)
+            (should (org-invisible-p (point)))))
+      (org-table-wrap-mode -1))))
+
+(ert-deftest org-table-wrap-test-source-inspection-restores-on-error ()
+  "An inspection error must not leave the rendered table revealed."
+  (org-table-wrap-test-with-width 40
+      "| A long column header that requires wrapping | Another long header |\n"
+    (org-table-wrap--apply-overlay (point-min) (point-max) "wrapped table")
+    (unwind-protect
+        (let* ((ov (nth 2 (car org-table-wrap--overlays)))
+               (before (overlay-get ov 'before-string)))
+          (should-error
+           (org-table-wrap--without-overlays
+             (should-not (overlay-get ov 'invisible))
+             (should-not (overlay-get ov 'before-string))
+             (error "inspection failed")))
+          (should (eq (overlay-get ov 'invisible) 'org-table-wrap))
+          (should (eq before (overlay-get ov 'before-string))))
+      (org-table-wrap--remove-overlays))))
+
+(ert-deftest org-table-wrap-test-resizing-can-remove-and-restore-wrap ()
+  "A wider window reveals the source; narrowing it wraps again."
+  (org-table-wrap-test-with-width 40
+      "Before\n| A long column header with many words that require wrapping | Another long column header that needs wrapping |\nAfter\n"
+    (let ((width 40))
+      (cl-letf (((symbol-function 'org-table-wrap--available-width)
+                 (lambda (&optional _) width)))
+        (org-table-wrap-mode 1)
+        (unwind-protect
+            (progn
+              (should (= (length org-table-wrap--overlays) 1))
+              (setq width 200)
+              (org-table-wrap--process-buffer)
+              (should-not org-table-wrap--overlays)
+              (setq width 40)
+              (org-table-wrap--process-buffer)
+              (should (= (length org-table-wrap--overlays) 1)))
+          (org-table-wrap-mode -1))))))
+
 (provide 'org-table-wrap-test)
 ;;; org-table-wrap-test.el ends here

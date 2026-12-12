@@ -160,64 +160,92 @@ when text is inserted elsewhere in the buffer."
   "Return the border character for NAME."
   (alist-get name (org-table-wrap--border-chars)))
 
+;;;; Source inspection
+
+(defmacro org-table-wrap--without-overlays (&rest body)
+  "Evaluate BODY without this package's visual table replacements.
+Other overlays, including Org folding, remain in effect.  Restore
+our overlay properties even if BODY signals, and suppress redisplay
+while the source text is temporarily revealed."
+  (declare (indent 0) (debug t))
+  (let ((saved (make-symbol "saved")))
+    `(let ((inhibit-redisplay t)
+           (,saved
+            (mapcar (lambda (entry)
+                      (let ((ov (nth 2 entry)))
+                        (list ov (overlay-get ov 'invisible)
+                              (overlay-get ov 'before-string))))
+                    org-table-wrap--overlays)))
+       (unwind-protect
+           (progn
+             (dolist (state ,saved)
+               (overlay-put (car state) 'invisible nil)
+               (overlay-put (car state) 'before-string nil))
+             ,@body)
+         (dolist (state ,saved)
+           (overlay-put (car state) 'invisible (nth 1 state))
+           (overlay-put (car state) 'before-string (nth 2 state)))))))
+
 ;;;; Table detection
 
 (defun org-table-wrap--find-tables ()
   "Find all standard Org tables in the current buffer.
 Return a list of (BEG END) pairs for each table.
 Only includes tables that are visible (not inside folded headings/drawers)."
-  (let (tables)
-    (save-excursion
-      (goto-char (point-min))
-      (while (re-search-forward "^[ \t]*|" nil t)
-        (let ((start (line-beginning-position)))
-          ;; Check if this line is visible
-          (when (and (not (org-invisible-p (point)))
-                     (org-at-table-p))
-            ;; Find the extent of this table
-            (let ((end (org-table-end)))
-              ;; Skip if we already captured this table
-              (unless (and tables
-                          (>= start (caar tables))
-                          (<= start (cadar tables)))
-                (push (list start end) tables))
-              (goto-char end))))))
-    (nreverse tables)))
+  (org-table-wrap--without-overlays
+    (let (tables)
+      (save-excursion
+        (goto-char (point-min))
+        (while (re-search-forward "^[ \t]*|" nil t)
+          (let ((start (line-beginning-position)))
+            ;; Check if this line is visible
+            (when (and (not (org-invisible-p (point)))
+                       (org-at-table-p))
+              ;; Find the extent of this table
+              (let ((end (org-table-end)))
+                ;; Skip if we already captured this table
+                (unless (and tables
+                            (>= start (caar tables))
+                            (<= start (cadar tables)))
+                  (push (list start end) tables))
+                (goto-char end))))))
+      (nreverse tables))))
 
 (defun org-table-wrap--table-width (beg end)
   "Return the maximum display width of the table between BEG and END.
 This accounts for `line-prefix' (e.g. from `org-indent-mode') by
 measuring pixel widths when a window is available, then converting
 back to character columns."
-  (let ((win (and (not noninteractive)
-                  (or (get-buffer-window (current-buffer))
-                      (selected-window)))))
-    (if (and win (window-live-p win))
-        ;; Pixel-accurate measurement (GUI/terminal)
-        (let ((max-pixel 0))
+  (org-table-wrap--without-overlays
+    (let ((win (and (not noninteractive)
+                    (or (get-buffer-window (current-buffer))
+                        (selected-window)))))
+      (if (and win (window-live-p win))
+          ;; Pixel-accurate measurement (GUI/terminal)
+          (let ((max-pixel 0))
+            (save-excursion
+              (goto-char beg)
+              (while (< (point) end)
+                (let ((pw (car (window-text-pixel-size
+                                win
+                                (line-beginning-position)
+                                (line-end-position)))))
+                  (when (> pw max-pixel)
+                    (setq max-pixel pw)))
+                (forward-line 1)))
+            ;; Convert pixels to character columns using the default char width
+            (let ((char-width (frame-char-width (window-frame win))))
+              (ceiling (/ (float max-pixel) char-width))))
+        ;; No usable window (batch mode): fall back to character count
+        (let ((max-width 0))
           (save-excursion
             (goto-char beg)
             (while (< (point) end)
-              (let ((pw (car (window-text-pixel-size
-                              win
-                              (line-beginning-position)
-                              (line-end-position)))))
-                (when (> pw max-pixel)
-                  (setq max-pixel pw)))
+              (let ((line-len (- (line-end-position) (line-beginning-position))))
+                (when (> line-len max-width)
+                  (setq max-width line-len)))
               (forward-line 1)))
-          ;; Convert pixels to character columns using the default char width
-          (let ((char-width (frame-char-width (window-frame win))))
-            (ceiling (/ (float max-pixel) char-width))))
-      ;; No usable window (batch mode): fall back to character count
-      (let ((max-width 0))
-        (save-excursion
-          (goto-char beg)
-          (while (< (point) end)
-            (let ((line-len (- (line-end-position) (line-beginning-position))))
-              (when (> line-len max-width)
-                (setq max-width line-len)))
-            (forward-line 1)))
-        max-width))))
+          max-width)))))
 
 (defun org-table-wrap--point-in-table-p ()
   "Return (BEG . END) if point is inside an Org table, nil otherwise."
@@ -560,28 +588,33 @@ Merges FACE with any existing faces at each position."
 Uses a single overlay with `invisible' (to hide original text while
 keeping point traversal) and `before-string' (to show the wrapped
 rendering).  DISPLAY-STRING is the wrapped rendering."
-  ;; Remove any existing overlay for this region
-  (org-table-wrap--remove-overlay-at beg end)
-  ;; Ensure our invisibility spec is registered
-  (add-to-invisibility-spec '(org-table-wrap . t))
-  ;; Exclude trailing newline from the overlay so the invisible region
-  ;; ends at the last table character; otherwise the newline after the
-  ;; table would be swallowed and the before-string would merge with
-  ;; the following line.
+  ;; Exclude the trailing newline from the hidden region, retaining the
+  ;; existing treatment of the rendered table's final newline.
   (let* ((has-trailing-newline (and (> end beg)
-                                    (= (char-before end) ?\n)))
-         (ov-end (if has-trailing-newline
-                     (1- end)
-                   end))
-         (ov (make-overlay beg ov-end nil nil nil)))
-    (overlay-put ov 'invisible 'org-table-wrap)
-    (overlay-put ov 'before-string
-                 (concat display-string
-                         (if has-trailing-newline "\n" "")))
-    (overlay-put ov 'org-table-wrap t)
-    (overlay-put ov 'evaporate t)
-    (push (org-table-wrap--make-overlay-entry beg end ov)
-          org-table-wrap--overlays)))
+                                  (= (char-before end) ?\n)))
+         (ov-end (if has-trailing-newline (1- end) end))
+         (before (concat display-string (if has-trailing-newline "\n" "")))
+         (entry (org-table-wrap--find-overlay-at beg))
+         (ov (nth 2 entry)))
+    ;; Pixel fitting and resize checks can produce an identical rendering.
+    ;; Keep the live overlay in that case instead of invalidating redisplay.
+    (unless (and (overlayp ov)
+                 (eq (overlay-buffer ov) (current-buffer))
+                 (= (org-table-wrap--overlay-entry-beg entry) beg)
+                 (= (org-table-wrap--overlay-entry-end entry) end)
+                 (= (overlay-start ov) beg)
+                 (= (overlay-end ov) ov-end)
+                 (equal-including-properties (overlay-get ov 'before-string)
+                                             before))
+      (org-table-wrap--remove-overlay-at beg end)
+      (add-to-invisibility-spec '(org-table-wrap . t))
+      (setq ov (make-overlay beg ov-end nil nil nil))
+      (overlay-put ov 'invisible 'org-table-wrap)
+      (overlay-put ov 'before-string before)
+      (overlay-put ov 'org-table-wrap t)
+      (overlay-put ov 'evaporate t)
+      (push (org-table-wrap--make-overlay-entry beg end ov)
+            org-table-wrap--overlays))))
 
 (defun org-table-wrap--find-overlay-at (pos)
   "Find the org-table-wrap overlay entry covering POS."

@@ -674,5 +674,36 @@ Override the available width to WIDTH."
               (should (= (length org-table-wrap--overlays) 1)))
           (org-table-wrap-mode -1))))))
 
+(ert-deftest org-table-wrap-test-hidden-source-has-no-ellipsis ()
+  "Wrapping hides its source without adding dots or changing Org folding."
+  (org-table-wrap-test-with-width 40
+      "| A long column header that requires wrapping | Another long header |\n"
+    (add-to-invisibility-spec '(org-table-wrap-test-fold . t))
+    (org-table-wrap--apply-overlay (point-min) (point-max) "wrapped table")
+    (unwind-protect
+        (progn
+          (should (eq (invisible-p (point-min)) t))
+          (should (eq (invisible-p 'org-table-wrap-test-fold) 2)))
+      (org-table-wrap--remove-overlays))
+    (should-not (invisible-p 'org-table-wrap))
+    (should (eq (invisible-p 'org-table-wrap-test-fold) 2))))
+
+(ert-deftest org-table-wrap-test-reload-removes-legacy-ellipsis ()
+  "Reusing a live overlay also repairs the previous ellipsis registration."
+  (org-table-wrap-test-with-width 40
+      "| A long column header that requires wrapping | Another long header |\n"
+    (org-table-wrap--apply-overlay (point-min) (point-max) "wrapped table")
+    (add-to-invisibility-spec '(org-table-wrap . t))
+    (unwind-protect
+        (let ((ov (nth 2 (car org-table-wrap--overlays))))
+          (org-table-wrap--apply-overlay (point-min) (point-max) "wrapped table")
+          (should (eq ov (nth 2 (car org-table-wrap--overlays))))
+          (should (eq (invisible-p (point-min)) t)))
+      (org-table-wrap--remove-overlays))
+    ;; Disabling immediately after a reload must also remove old registrations.
+    (add-to-invisibility-spec '(org-table-wrap . t))
+    (org-table-wrap--remove-overlays)
+    (should-not (invisible-p 'org-table-wrap))))
+
 (provide 'org-table-wrap-test)
 ;;; org-table-wrap-test.el ends here

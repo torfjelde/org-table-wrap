@@ -566,7 +566,8 @@ Merges FACE with any existing faces at each position."
         (delete-overlay ov)))
     (org-table-wrap--clear-overlay-entry entry))
   (setq org-table-wrap--overlays nil)
-  ;; Remove our invisibility spec
+  ;; Remove both current and legacy registrations after a live reload.
+  (remove-from-invisibility-spec 'org-table-wrap)
   (remove-from-invisibility-spec '(org-table-wrap . t)))
 
 (defun org-table-wrap--remove-overlay-at (beg end)
@@ -596,6 +597,10 @@ rendering).  DISPLAY-STRING is the wrapped rendering."
          (before (concat display-string (if has-trailing-newline "\n" "")))
          (entry (org-table-wrap--find-overlay-at beg))
          (ov (nth 2 entry)))
+    ;; Hide the source without an ellipsis: the before-string replaces it.
+    ;; Clean up the old ellipsis registration even when reusing an overlay.
+    (remove-from-invisibility-spec '(org-table-wrap . t))
+    (add-to-invisibility-spec 'org-table-wrap)
     ;; Pixel fitting and resize checks can produce an identical rendering.
     ;; Keep the live overlay in that case instead of invalidating redisplay.
     (unless (and (overlayp ov)
@@ -607,7 +612,6 @@ rendering).  DISPLAY-STRING is the wrapped rendering."
                  (equal-including-properties (overlay-get ov 'before-string)
                                              before))
       (org-table-wrap--remove-overlay-at beg end)
-      (add-to-invisibility-spec '(org-table-wrap . t))
       (setq ov (make-overlay beg ov-end nil nil nil))
       (overlay-put ov 'invisible 'org-table-wrap)
       (overlay-put ov 'before-string before)

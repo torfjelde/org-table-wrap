@@ -705,5 +705,71 @@ Override the available width to WIDTH."
     (org-table-wrap--remove-overlays)
     (should-not (invisible-p 'org-table-wrap))))
 
+;;;; Native Org styling when Unicode is disabled
+
+(defun org-table-wrap-test-native-org-reference (rows)
+  "Return ROWS formatted by Org's own table alignment command."
+  (with-temp-buffer
+    (org-mode)
+    (dolist (row rows)
+      (insert (if (eq row 'hline)
+                  "|-|\n"
+                (concat "| " (mapconcat #'identity row " | ") " |\n"))))
+    (goto-char (point-min))
+    (org-table-align)
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(ert-deftest org-table-wrap-test-ascii-matches-native-org ()
+  "ASCII rendering matches Org's separators and existing rules exactly."
+  (let ((org-table-wrap-use-unicode nil)
+        (org-table-wrap-padding 1))
+    (dolist (rows '((("alpha" "bravo") ("charlie" "delta"))
+                    (("Name" "Role") hline ("Ada" "Writer"))
+                    (hline ("Name" "Role") ("Ada" "Writer") hline)
+                    (("Name" "Role") hline hline ("Ada" "Writer"))
+                    (("Name" "Role") ("" "Writer") ("Ada" ""))))
+      (let* ((ncols (org-table-wrap--num-columns rows))
+             (widths (org-table-wrap--natural-widths rows ncols))
+             (display (org-table-wrap--build-display-string rows widths)))
+        (should (equal (concat (substring-no-properties display) "\n")
+                       (org-table-wrap-test-native-org-reference rows)))))))
+
+(ert-deftest org-table-wrap-test-ascii-wrapped-rows-match-native-org ()
+  "Continuation lines use ordinary Org rows without extra framing."
+  (let* ((org-table-wrap-use-unicode nil)
+         (org-table-wrap-padding 1)
+         (rows '(("alpha beta gamma" "one two") hline ("omega" "three")))
+         (display (org-table-wrap--build-display-string rows [5 5])))
+    (should (equal (concat (substring-no-properties display) "\n")
+                   (org-table-wrap-test-native-org-reference
+                    '(("alpha" "one") ("beta" "two") ("gamma" "")
+                      hline ("omega" "three")))))
+    (should (eq (get-text-property 0 'face display) 'org-table))
+    (should (eq (get-text-property (1- (length display)) 'face display)
+                'org-table))))
+
+(ert-deftest org-table-wrap-test-ascii-preserves-source ()
+  "Changing the wrapped appearance never rewrites the original Org table."
+  (let ((org-table-wrap-use-unicode nil))
+    (org-table-wrap-test-with-width 30
+        "Before\n| A long header with enough text to wrap | A second long header to wrap |\n|---+---|\n| alpha | beta |\nAfter\n"
+      (let ((source (buffer-string)))
+        (org-table-wrap-mode 1)
+        (unwind-protect
+            (dotimes (_ 3)
+              (org-table-wrap--process-buffer)
+              (should (= (length org-table-wrap--overlays) 1))
+              (let* ((ov (nth 2 (car org-table-wrap--overlays)))
+                     (lines (split-string (overlay-get ov 'before-string)
+                                          "\n" t)))
+                (should (cl-every (lambda (line) (string-prefix-p "|" line))
+                                  lines))
+                (should (= (cl-count-if (lambda (line)
+                                         (string-match-p "\\`|[-+]+|\\'" line))
+                                       lines)
+                           1)))
+              (should (equal source (buffer-string))))
+          (org-table-wrap-mode -1))))))
+
 (provide 'org-table-wrap-test)
 ;;; org-table-wrap-test.el ends here

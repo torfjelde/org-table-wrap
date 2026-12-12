@@ -61,7 +61,9 @@
 
 (defcustom org-table-wrap-use-unicode t
   "Use Unicode box-drawing characters for table borders.
-When nil, use ASCII characters (`|', `-', `+')."
+When nil, use native Org table styling: `|' at the outer edges,
+`+' between columns in horizontal rules, and `-' for the rules.
+Only horizontal rules present in the source table are displayed."
   :type 'boolean)
 
 (defcustom org-table-wrap-padding 1
@@ -149,12 +151,12 @@ when text is inserted elsewhere in the buffer."
       (cross      . "+")
       (top-t      . "+")
       (bottom-t   . "+")
-      (left-t     . "+")
-      (right-t    . "+")
-      (top-left   . "+")
-      (top-right  . "+")
-      (bottom-left  . "+")
-      (bottom-right . "+"))))
+      (left-t     . "|")
+      (right-t    . "|")
+      (top-left   . "|")
+      (top-right  . "|")
+      (bottom-left  . "|")
+      (bottom-right . "|"))))
 
 (defun org-table-wrap--char (name)
   "Return the border character for NAME."
@@ -523,14 +525,16 @@ Returns a propertized string."
             (dolist (line (org-table-wrap--render-data-row row col-widths))
               (push line display-lines))))
         (setq row-index (1+ row-index))))
-    ;; Reverse to get correct order, then add missing borders
+    ;; Unicode tables use a surrounding box.  Native Org tables retain
+    ;; exactly the horizontal rules present in the source, without framing.
     (setq display-lines (nreverse display-lines))
-    (unless has-top-hline
-      (push (org-table-wrap--build-hline col-widths 'top) display-lines))
-    (unless has-bottom-hline
-      (setq display-lines
-            (append display-lines
-                    (list (org-table-wrap--build-hline col-widths 'bottom)))))
+    (when org-table-wrap-use-unicode
+      (unless has-top-hline
+        (push (org-table-wrap--build-hline col-widths 'top) display-lines))
+      (unless has-bottom-hline
+        (setq display-lines
+              (append display-lines
+                      (list (org-table-wrap--build-hline col-widths 'bottom))))))
     ;; Join into final string
     (let ((result (mapconcat #'identity display-lines "\n")))
       ;; Add org-table face without overwriting existing faces (bold, etc.)
